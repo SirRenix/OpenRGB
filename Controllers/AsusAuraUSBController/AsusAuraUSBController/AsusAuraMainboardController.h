@@ -20,6 +20,7 @@ enum
 {
     AURA_MAINBOARD_CONTROL_MODE_EFFECT            = 0x35,     /* Effect control mode                  */
     AURA_MAINBOARD_CONTROL_MODE_EFFECT_COLOR      = 0x36,     /* Effect color control mode            */
+    AURA_MAINBOARD_CONTROL_LIGHTING_ENABLE        = 0x38,     /* Lighting master switch per state     */
     AURA_MAINBOARD_CONTROL_MODE_COMMIT            = 0x3F,     /* Commit mode                          */
 };
 
@@ -79,4 +80,6 @@ private:
         );
 
     void SetGen1();
+    bool HasChannelPerLED();
+    void EnableLighting();
 };

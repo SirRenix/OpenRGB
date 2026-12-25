@@ -11,6 +11,7 @@
 
 #include <cstring>
 #include "AsusAuraMainboardController.h"
+#include "LogManager.h"
 
 AuraMainboardController::AuraMainboardController(hid_device* dev_handle, const char* path, std::string dev_name) : AuraUSBController(dev_handle, path, dev_name), mode(AURA_MODE_DIRECT)
 {
@@ -30,7 +31,12 @@ AuraMainboardController::AuraMainboardController(hid_device* dev_handle, const c
     if(num_total_mainboard_leds > 0)
     {
         device_info.push_back({effect_channel, 0x04, num_total_mainboard_leds, num_rgb_headers, AuraDeviceType::FIXED});
-        effect_channel++;
+
+        /*-------------------------------------------------*\
+        | AULA3-6K75 has one effect channel per fixed LED,  |
+        | the addressable headers follow after those        |
+        \*-------------------------------------------------*/
+        effect_channel += HasChannelPerLED() ? num_total_mainboard_leds : 1;
     }
 
     /*-----------------------------------------------------*\
@@ -43,6 +49,7 @@ AuraMainboardController::AuraMainboardController(hid_device* dev_handle, const c
     }
 
     SetGen1();
+    EnableLighting();
 }
 
 AuraMainboardController::~AuraMainboardController()
@@ -71,6 +78,38 @@ void AuraMainboardController::SetGen1()
     | Send packet                                           |
     \*-----------------------------------------------------*/
     hid_write(dev, usb_buf, 65);
+}
+
+bool AuraMainboardController::HasChannelPerLED()
+{
+    return(strncmp(version, "AULA3-6K75", 10) == 0);
+}
+
+void AuraMainboardController::EnableLighting()
+{
+    unsigned char usb_buf[65];
+
+    if(!HasChannelPerLED())
+    {
+        return;
+    }
+
+    /*-----------------------------------------------------*\
+    | The controller has a master switch per power state    |
+    | (byte 2: 0 = sleep/soft off, 1 = working).  The BIOS  |
+    | LED setting drives the same switch.  While it is off, |
+    | all colors are accepted but nothing lights up.        |
+    \*-----------------------------------------------------*/
+    memset(usb_buf, 0x00, sizeof(usb_buf));
+
+    usb_buf[0x00]   = 0xEC;
+    usb_buf[0x01]   = AURA_MAINBOARD_CONTROL_LIGHTING_ENABLE;
+    usb_buf[0x02]   = 0x01;
+    usb_buf[0x03]   = 0x01;
+
+    int ret = hid_write(dev, usb_buf, 65);
+
+    LOG_INFO("[%s] Enabled mainboard lighting for working state, result %d", version, ret);
 }
 
 void AuraMainboardController::SetChannelLEDs(unsigned char channel, RGBColor * colors, unsigned int num_colors)
@@ -109,7 +148,23 @@ void AuraMainboardController::SetMode
     this->mode = mode;
     RGBColor color = ToRGBColor(red, grn, blu);
 
-    SendEffect(device_info[channel].effect_channel, mode, shutdown_effect);
+    if(!shutdown_effect)
+    {
+        EnableLighting();
+    }
+
+    unsigned char effect_channel_count = 1;
+
+    if(HasChannelPerLED() && device_info[channel].device_type == AuraDeviceType::FIXED)
+    {
+        effect_channel_count = device_info[channel].num_leds;
+    }
+
+    for(unsigned char i = 0; i < effect_channel_count; i++)
+    {
+        SendEffect(device_info[channel].effect_channel + i, mode, shutdown_effect);
+    }
+
     if(mode == AURA_MODE_DIRECT)
     {
         return;
