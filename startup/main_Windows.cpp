@@ -23,8 +23,10 @@
 #include "startup.h"
 #include "LogManager.h"
 #include "NetworkServer.h"
+#include "ProfileManager.h"
 #include "DetectionManager.h"
 #include "ResourceManager.h"
+#include "RGBController.h"
 #include "StringUtils.h"
 
 using namespace std::chrono_literals;
@@ -47,6 +49,29 @@ static std::condition_variable service_stop_cv;
 static bool                  have_console;
 
 static std::mutex            service_status_mutex;
+
+/*---------------------------------------------------------*\
+| Suspend/resume handling.  Events are processed in order   |
+| by a worker thread so that a stuck device can never block |
+| the service control handler, and with it Windows, for     |
+| longer than SERVICE_SUSPEND_TIMEOUT.                      |
+\*---------------------------------------------------------*/
+enum
+{
+    SERVICE_POWER_EVENT_NONE,
+    SERVICE_POWER_EVENT_SUSPEND,
+    SERVICE_POWER_EVENT_RESUME,
+};
+
+static const std::chrono::milliseconds SERVICE_SUSPEND_TIMEOUT  = 1800ms;
+static const std::chrono::milliseconds SERVICE_RESUME_DELAY     = 2000ms;
+
+static std::mutex               service_power_mutex;
+static std::condition_variable  service_power_cv;
+static int                      service_power_pending           = SERVICE_POWER_EVENT_NONE;
+static unsigned int             service_power_requested         = 0;
+static unsigned int             service_power_completed         = 0;
+static bool                     service_power_thread_run        = false;
 
 /*---------------------------------------------------------*\
 | Detection progress goes from 0 to 100 twice, passing an   |
@@ -173,7 +198,7 @@ static void ReportServiceStatus(DWORD dwCurrentState, DWORD dwWin32ExitCode, DWO
         case SERVICE_STOPPED:
             service_status.dwCheckPoint = 0;
             service_status.dwControlsAccepted =
-                // SERVICE_ACCEPT_POWEREVENT   |
+                SERVICE_ACCEPT_POWEREVENT   |
                 SERVICE_ACCEPT_STOP         |
                 SERVICE_ACCEPT_PRESHUTDOWN;
             break;
@@ -199,11 +224,83 @@ static void ReportServiceStatus(DWORD dwCurrentState, DWORD dwWin32ExitCode, DWO
 }
 
 /*---------------------------------------------------------*\
+| ServicePowerThreadFunction                                |
+|                                                           |
+|   Applies the suspend and resume profiles when running as |
+|   a service.                                              |
+\*---------------------------------------------------------*/
+static void ServicePowerThreadFunction()
+{
+    std::unique_lock<std::mutex> lock(service_power_mutex);
+
+    while(true)
+    {
+        service_power_cv.wait(lock, []{ return !service_power_thread_run || (service_power_pending != SERVICE_POWER_EVENT_NONE); });
+
+        if(!service_power_thread_run)
+        {
+            return;
+        }
+
+        int             event   = service_power_pending;
+        unsigned int    request = service_power_requested;
+
+        service_power_pending   = SERVICE_POWER_EVENT_NONE;
+
+        if(event == SERVICE_POWER_EVENT_RESUME)
+        {
+            /*---------------------------------------------*\
+            | Give USB and SMBus devices time to come back. |
+            | A new suspend or a service stop ends the wait |
+            | early.                                        |
+            \*---------------------------------------------*/
+            if(service_power_cv.wait_for(lock, SERVICE_RESUME_DELAY, []{ return !service_power_thread_run || (service_power_pending != SERVICE_POWER_EVENT_NONE); }))
+            {
+                service_power_completed = request;
+                continue;
+            }
+        }
+
+        lock.unlock();
+
+        if(event == SERVICE_POWER_EVENT_SUSPEND)
+        {
+            LOG_INFO("[Service] System is suspending");
+
+            if(ResourceManager::get()->GetProfileManager()->LoadAutoProfileSuspend())
+            {
+                /*-----------------------------------------*\
+                | Devices are updated asynchronously, wait  |
+                | for the writes to reach the hardware      |
+                \*-----------------------------------------*/
+                for(RGBController* controller : ResourceManager::get()->GetRGBControllers())
+                {
+                    controller->WaitForDeviceUpdate();
+                }
+
+                LOG_INFO("[Service] Suspend profile applied");
+            }
+        }
+        else
+        {
+            LOG_INFO("[Service] System has resumed");
+
+            ResourceManager::get()->GetProfileManager()->LoadAutoProfileResume();
+        }
+
+        lock.lock();
+
+        service_power_completed = request;
+        service_power_cv.notify_all();
+    }
+}
+
+/*---------------------------------------------------------*\
 | ServiceControlHandler                                     |
 |                                                           |
 |   Handler function to register with                       |
 |   RegisterServiceControlHandlerEx, to handle service      |
-|   control operations (stop/shutdown).                     |
+|   control operations (stop/shutdown/suspend/resume).      |
 \*---------------------------------------------------------*/
 static DWORD WINAPI ServiceControlHandler(DWORD dwControl, DWORD dwEventType, LPVOID lpEventData, LPVOID lpContext)
 {
@@ -213,11 +310,37 @@ static DWORD WINAPI ServiceControlHandler(DWORD dwControl, DWORD dwEventType, LP
 
     switch(dwControl)
     {
-        /*-------------------------------------------------*\
-        | TODO either this or                               |
-        | RegisterSuspendResumeNotification somewhere       |
-        \*-------------------------------------------------*/
-        // case SERVICE_CONTROL_POWEREVENT:
+        case SERVICE_CONTROL_POWEREVENT:
+            /*---------------------------------------------*\
+            | PBT_APMRESUMEAUTOMATIC is sent on every       |
+            | resume, PBT_APMRESUMESUSPEND only follows it  |
+            | when a user is present, so ignore the latter  |
+            \*---------------------------------------------*/
+            if((dwEventType == PBT_APMSUSPEND) || (dwEventType == PBT_APMRESUMEAUTOMATIC))
+            {
+                std::unique_lock<std::mutex> lock(service_power_mutex);
+
+                if(service_power_thread_run)
+                {
+                    service_power_pending   = (dwEventType == PBT_APMSUSPEND) ? SERVICE_POWER_EVENT_SUSPEND : SERVICE_POWER_EVENT_RESUME;
+                    service_power_requested += 1;
+
+                    unsigned int request    = service_power_requested;
+
+                    service_power_cv.notify_all();
+
+                    /*-------------------------------------*\
+                    | The system suspends once this handler |
+                    | returns, so wait for the profile      |
+                    \*-------------------------------------*/
+                    if(dwEventType == PBT_APMSUSPEND)
+                    {
+                        service_power_cv.wait_for(lock, SERVICE_SUSPEND_TIMEOUT, [request]{ return service_power_completed >= request; });
+                    }
+                }
+            }
+            break;
+
         case SERVICE_CONTROL_INTERROGATE:
             /*---------------------------------------------*\
             | Should do nothing but return NO_ERROR         |
@@ -623,6 +746,8 @@ static int common_main(int argc, char* argv[])
         ResourceManager::get()->UnregisterResourceManagerCallback(ServiceResourceManagerCallback, NULL);
     }
 
+    std::thread service_power_thread;
+
     /*-----------------------------------------------------*\
     | If started in headless server mode, wait until server |
     | shuts down before closing application.                |
@@ -634,10 +759,27 @@ static int common_main(int argc, char* argv[])
         {
             if(started_as_service)
             {
+                service_power_thread_run = true;
+                service_power_thread     = std::thread(ServicePowerThreadFunction);
+
                 ReportServiceStatus(SERVICE_RUNNING, NO_ERROR, 0);
             }
             WaitWhileServerOnline(server);
         }
+    }
+
+    /*-----------------------------------------------------*\
+    | Stop handling suspend and resume before the devices   |
+    | are deleted                                           |
+    \*-----------------------------------------------------*/
+    if(service_power_thread.joinable())
+    {
+        service_power_mutex.lock();
+        service_power_thread_run = false;
+        service_power_mutex.unlock();
+
+        service_power_cv.notify_all();
+        service_power_thread.join();
     }
 
     /*-----------------------------------------------------*\
