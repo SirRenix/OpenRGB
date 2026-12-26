@@ -170,6 +170,7 @@ private:
     /*-----------------------------------------------------*\
     | Active profile data                                   |
     \*-----------------------------------------------------*/
+    std::recursive_mutex        active_profile_mutex;
     bool                        active_base_color_enabled;
     RGBColor                    active_base_color;
     std::vector<RGBController*> active_rgb_controllers;

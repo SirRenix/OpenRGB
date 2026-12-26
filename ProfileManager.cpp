@@ -183,6 +183,8 @@ void ProfileManager::ClearActiveProfile()
     /*-------------------------------------------------*\
     | Clear stored active profile data                  |
     \*-------------------------------------------------*/
+    active_profile_mutex.lock();
+
     std::vector active_rgb_controllers_copy = active_rgb_controllers;
 
     active_base_color_enabled               = false;
@@ -193,6 +195,8 @@ void ProfileManager::ClearActiveProfile()
     {
         delete active_rgb_controllers_copy[controller_idx];
     }
+
+    active_profile_mutex.unlock();
 
     if(ResourceManager::get()->IsLocalClient() && ResourceManager::get()->GetLocalClient()->GetSupportsProfileManagerAPI())
     {
@@ -451,6 +455,8 @@ bool ProfileManager::LoadAutoProfileSuspend()
 
 bool ProfileManager::LoadControllerActiveProfile(RGBController* load_controller)
 {
+    std::lock_guard<std::recursive_mutex> lock(active_profile_mutex);
+
     if(active_profile == "")
     {
         return false;
@@ -1034,7 +1040,9 @@ bool ProfileManager::SaveConfiguration()
 
 void ProfileManager::SetActiveProfile(std::string profile_name)
 {
+    active_profile_mutex.lock();
     active_profile = profile_name;
+    active_profile_mutex.unlock();
 
     NetworkServer* server = ResourceManager::get()->GetServer();
 
@@ -1587,8 +1595,14 @@ bool ProfileManager::LoadProfileWithOptions
     }
 
     /*-------------------------------------------------*\
-    | Clear stored active profile data                  |
+    | Clear stored active profile data.  Profiles can   |
+    | be loaded from several threads (network, power    |
+    | events, device detection), so lock the data while |
+    | it is replaced or used.  Clients and plugins are  |
+    | not called with the lock held.                    |
     \*-------------------------------------------------*/
+    active_profile_mutex.lock();
+
     std::vector active_rgb_controllers_copy = active_rgb_controllers;
 
     active_base_color_enabled               = false;
@@ -1621,6 +1635,8 @@ bool ProfileManager::LoadProfileWithOptions
         active_base_color_enabled   = false;
     }
 
+    active_profile_mutex.unlock();
+
     /*-------------------------------------------------*\
     | Signal that a profile is about to load            |
     \*-------------------------------------------------*/
@@ -1649,10 +1665,14 @@ bool ProfileManager::LoadProfileWithOptions
     | controller, search all saved controllers until a  |
     | match is found                                    |
     \*-------------------------------------------------*/
+    active_profile_mutex.lock();
+
     for(std::size_t controller_index = 0; controller_index < controllers.size(); controller_index++)
     {
         LoadControllerFromListWithOptions(active_rgb_controllers, controllers[controller_index], load_configuration, load_state);
     }
+
+    active_profile_mutex.unlock();
 
     /*-------------------------------------------------*\
     | Get plugin profile data                           |
