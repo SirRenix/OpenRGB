@@ -77,7 +77,7 @@ void AuraMainboardController::SetGen1()
     /*-----------------------------------------------------*\
     | Send packet                                           |
     \*-----------------------------------------------------*/
-    hid_write(dev, usb_buf, 65);
+    WriteReport(usb_buf, 65);
 }
 
 bool AuraMainboardController::HasChannelPerLED()
@@ -107,9 +107,28 @@ void AuraMainboardController::EnableLighting()
     usb_buf[0x02]   = 0x01;
     usb_buf[0x03]   = 0x01;
 
-    int ret = hid_write(dev, usb_buf, 65);
+    int ret = WriteReport(usb_buf, 65);
 
     LOG_INFO("[%s] Enabled mainboard lighting for working state, result %d", version, ret);
+}
+
+void AuraMainboardController::OnReconnect()
+{
+    /*-----------------------------------------------------*\
+    | Restore the state the controller had before the       |
+    | connection was lost.  Effect modes are stored on the  |
+    | controller, direct mode has to be selected again.     |
+    \*-----------------------------------------------------*/
+    SetGen1();
+    EnableLighting();
+
+    if(mode == AURA_MODE_DIRECT)
+    {
+        for(std::size_t channel = 0; channel < device_info.size(); channel++)
+        {
+            SetMode((unsigned char)channel, AURA_MODE_DIRECT, 0, 0, 0, false);
+        }
+    }
 }
 
 void AuraMainboardController::SetChannelLEDs(unsigned char channel, RGBColor * colors, unsigned int num_colors)
@@ -145,7 +164,11 @@ void AuraMainboardController::SetMode
     bool            shutdown_effect
     )
 {
-    this->mode = mode;
+    if(!shutdown_effect)
+    {
+        this->mode = mode;
+    }
+
     RGBColor color = ToRGBColor(red, grn, blu);
 
     if(!shutdown_effect)
@@ -227,7 +250,7 @@ void AuraMainboardController::SendEffect
     /*-----------------------------------------------------*\
     | Send packet                                           |
     \*-----------------------------------------------------*/
-    hid_write(dev, usb_buf, 65);
+    WriteReport(usb_buf, 65);
 }
 
 void AuraMainboardController::SendColor
@@ -264,7 +287,7 @@ void AuraMainboardController::SendColor
     /*-----------------------------------------------------*\
     | Send packet                                           |
     \*-----------------------------------------------------*/
-    hid_write(dev, usb_buf, 65);
+    WriteReport(usb_buf, 65);
 }
 
 void AuraMainboardController::SendCommit()
@@ -286,5 +309,5 @@ void AuraMainboardController::SendCommit()
     /*-----------------------------------------------------*\
     | Send packet                                           |
     \*-----------------------------------------------------*/
-    hid_write(dev, usb_buf, 65);
+    WriteReport(usb_buf, 65);
 }

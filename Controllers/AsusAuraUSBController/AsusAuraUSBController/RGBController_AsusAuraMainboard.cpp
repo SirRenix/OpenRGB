@@ -47,6 +47,17 @@ void RGBController_AuraMainboard::DeviceUpdateShutdownEffect()
     unsigned char red = 0;
     unsigned char grn = 0;
     unsigned char blu = 0;
+    unsigned char shutdown_mode = modes[active_mode].value;
+
+    /*-------------------------------------------------------*\
+    | On AULA3-6K75 the shutdown effect is also shown during  |
+    | sleep.  Always store Off, so that saving a mode does    |
+    | not make the mainboard light up while the system sleeps |
+    \*-------------------------------------------------------*/
+    if(((AuraMainboardController*) controller)->HasChannelPerLED())
+    {
+        shutdown_mode = AURA_MODE_OFF;
+    }
 
     if(modes[active_mode].color_mode == MODE_COLORS_MODE_SPECIFIC)
     {
@@ -64,7 +75,7 @@ void RGBController_AuraMainboard::DeviceUpdateShutdownEffect()
         \*---------------------------------------------------*/
         if(device_info.device_type == AuraDeviceType::FIXED && zones[zone_idx].leds_count > 0)
         {
-            ((AuraMainboardController*) controller)->SetMode(zone_idx, modes[active_mode].value, red, grn, blu, true);
+            ((AuraMainboardController*) controller)->SetMode(zone_idx, shutdown_mode, red, grn, blu, true);
         }
     }
 }

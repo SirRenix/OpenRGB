@@ -9,16 +9,20 @@
 |   SPDX-License-Identifier: GPL-2.0-or-later               |
 \*---------------------------------------------------------*/
 
+#include <chrono>
 #include <cstring>
+#include <thread>
 #include "AsusAuraUSBController.h"
 #include "LogManager.h"
 #include "StringUtils.h"
 
 AuraUSBController::AuraUSBController(hid_device* dev_handle, const char* path, std::string dev_name)
 {
-    dev         = dev_handle;
-    location    = path;
-    name        = dev_name;
+    dev             = dev_handle;
+    location        = path;
+    name            = dev_name;
+    connection_lost = false;
+    reconnecting    = false;
 
     GetFirmwareVersion();
     GetConfigTable();
@@ -26,7 +30,89 @@ AuraUSBController::AuraUSBController(hid_device* dev_handle, const char* path, s
 
 AuraUSBController::~AuraUSBController()
 {
-    hid_close(dev);
+    if(dev != nullptr)
+    {
+        hid_close(dev);
+    }
+}
+
+int AuraUSBController::WriteReport(const unsigned char* data, size_t size)
+{
+    int ret = -1;
+
+    if(dev != nullptr)
+    {
+        ret = hid_write(dev, data, size);
+    }
+
+    /*-----------------------------------------------------*\
+    | Writes done while restoring the device state must not |
+    | start another reconnect                               |
+    \*-----------------------------------------------------*/
+    if((ret >= 0) || reconnecting)
+    {
+        return(ret);
+    }
+
+    /*-----------------------------------------------------*\
+    | The handle can become invalid, for example after the  |
+    | system resumed from sleep.  Reopen the device.  Give  |
+    | it some time to come back on the first failure, after |
+    | that only try once per write.                         |
+    \*-----------------------------------------------------*/
+    unsigned int attempts = connection_lost ? 1 : AURA_RECONNECT_ATTEMPTS;
+
+    if(!connection_lost)
+    {
+        LOG_WARNING("[%s] Write failed, reopening device", name.c_str());
+    }
+
+    for(unsigned int attempt = 0; attempt < attempts; attempt++)
+    {
+        if(attempt > 0)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(AURA_RECONNECT_DELAY_MS));
+        }
+
+        if(dev != nullptr)
+        {
+            hid_close(dev);
+        }
+
+        dev = hid_open_path(location.c_str());
+
+        if(dev == nullptr)
+        {
+            continue;
+        }
+
+        reconnecting = true;
+        OnReconnect();
+        reconnecting = false;
+
+        ret = hid_write(dev, data, size);
+
+        if(ret >= 0)
+        {
+            LOG_INFO("[%s] Device reopened", name.c_str());
+
+            connection_lost = false;
+            return(ret);
+        }
+    }
+
+    if(!connection_lost)
+    {
+        LOG_ERROR("[%s] Device could not be reopened", name.c_str());
+    }
+
+    connection_lost = true;
+
+    return(-1);
+}
+
+void AuraUSBController::OnReconnect()
+{
 }
 
 unsigned int AuraUSBController::GetChannelCount()
@@ -199,7 +285,7 @@ void AuraUSBController::SendDirect
         /*-----------------------------------------------------*\
         | Send packet                                           |
         \*-----------------------------------------------------*/
-        hid_write(dev, usb_buf, 65);
+        WriteReport(usb_buf, 65);
 
         leds_offset += leds_in_packet;
 

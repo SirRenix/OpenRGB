@@ -58,6 +58,8 @@ public:
 
     void SendCommit();
 
+    bool HasChannelPerLED();
+
 private:
     unsigned int mode;
 
@@ -80,6 +82,6 @@ private:
         );
 
     void SetGen1();
-    bool HasChannelPerLED();
     void EnableLighting();
+    void OnReconnect() override;
 };

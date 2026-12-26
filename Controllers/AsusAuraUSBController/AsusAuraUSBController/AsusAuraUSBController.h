@@ -62,6 +62,9 @@ enum class AuraDeviceType
 
 #define LEDS_PER_PACKET  0x14
 
+#define AURA_RECONNECT_ATTEMPTS     10
+#define AURA_RECONNECT_DELAY_MS     100
+
 struct AuraDeviceInfo
 {
     unsigned char   effect_channel;
@@ -110,6 +113,9 @@ protected:
     std::string                 name;
     char                        version[16];
 
+    int             WriteReport(const unsigned char* data, size_t size);
+    virtual void    OnReconnect();
+
     void SendDirect
         (
         unsigned char   device,
@@ -118,6 +124,9 @@ protected:
         );
 
 private:
+    bool                        connection_lost;
+    bool                        reconnecting;
+
     void GetConfigTable();
     void GetFirmwareVersion();
 };
